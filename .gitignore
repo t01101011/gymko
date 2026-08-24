@@ -1,0 +1,49 @@
+# Internal planning and agent workspace
+PLAN.md
+VERTICAL-PLAN.md
+*-PLAN.md
+PLAN-*.md
+.hermes/
+AGENTS.md
+CLAUDE.md
+NEXUS.md
+.cursorrules
+.cursor/
+.github/copilot-*
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+
+# Dependencies and builds
+node_modules/
+.next/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime data
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+data/runtime/
+uploads/
+backups/
+
+# Logs and caches
+*.log
+.cache/
+.tmp/
+tmp/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
