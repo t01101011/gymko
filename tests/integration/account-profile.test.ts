@@ -6,12 +6,13 @@ import { openDatabase } from "../../apps/server/src/database.js";
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
-async function setup() {
+async function setup(trustedOrigins?: string[]) {
   const database = openDatabase(":memory:");
   cleanups.push(() => database.close());
   const app = await createApp({
     database,
     sessionSecret: "test-secret-that-is-long-enough",
+    trustedOrigins,
   });
   cleanups.push(() => void app.close());
   return { app, database };
@@ -143,8 +144,40 @@ describe("invited account and canonical profile", () => {
     expect(audit).toHaveLength(1);
   });
 
+  it("accepts profile mutations from both exact loopback tunnel origins", async () => {
+    const trustedOrigins = ["http://localhost:3310", "http://127.0.0.1:3310"];
+    const { app, database } = await setup(trustedOrigins);
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const registration = await register(app, invite, "loopback@example.com");
+    const setCookie = registration.headers["set-cookie"];
+    const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(
+      ";",
+    )[0];
+
+    for (const [index, origin] of trustedOrigins.entries()) {
+      const response = await app.inject({
+        method: "PUT",
+        url: "/v1/me/profile",
+        headers: { cookie: cookie!, origin },
+        payload: {
+          displayName: `Loopback ${index}`,
+          birthDate: "1990-04-12",
+          heightCm: 180,
+          weightKg: 80,
+          timezone: "UTC",
+          goal: "general_fitness",
+          consentVersion: "m0-v1",
+        },
+      });
+      expect(response.statusCode).toBe(200);
+    }
+  });
+
   it("rejects cross-site and origin-less cookie-authenticated mutations", async () => {
-    const { app, database } = await setup();
+    const { app, database } = await setup([
+      "http://localhost:3310",
+      "http://127.0.0.1:3310",
+    ]);
     const invite = await createInvite(database, new Date(Date.now() + 60_000));
     const registration = await register(app, invite, "csrf@example.com");
     const setCookie = registration.headers["set-cookie"];
