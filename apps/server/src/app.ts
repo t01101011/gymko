@@ -1,0 +1,385 @@
+import { randomUUID } from "node:crypto";
+import cookie from "@fastify/cookie";
+import formbody from "@fastify/formbody";
+import swagger from "@fastify/swagger";
+import Fastify from "fastify";
+import { ZodError } from "zod";
+import type { GymkoDatabase } from "./database.js";
+import {
+  authenticate,
+  consumeInvite,
+  createSession,
+  hashPassword,
+  newUserId,
+  sessionCookie,
+  verifyPassword,
+} from "./auth.js";
+import { credentialsSchema, isAdult, registerSchema } from "./contracts.js";
+import { getProfile, updateProfile } from "./profile-service.js";
+import { id, randomOpaque, sha256 } from "./security.js";
+
+export interface AppOptions {
+  database: GymkoDatabase;
+  sessionSecret: string;
+  secureCookies?: boolean;
+}
+const html = (body: string) =>
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gymko</title><style>body{max-width:45rem;margin:3rem auto;padding:1rem;font:16px system-ui;background:#101014;color:#eee}input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;box-sizing:border-box}button{background:#b7ff3c;color:#101014;border:0;font-weight:700}code{overflow-wrap:anywhere}</style><body>${body}</body></html>`;
+
+export async function createApp(options: AppOptions) {
+  if (options.sessionSecret.length < 16)
+    throw new Error("SESSION_SECRET must contain at least 16 characters");
+  const app = Fastify({
+    logger: {
+      redact: [
+        "req.headers.authorization",
+        "req.headers.cookie",
+        "body.password",
+        "body.inviteCode",
+      ],
+    },
+    genReqId: () => randomUUID(),
+  });
+  await app.register(cookie);
+  await app.register(formbody);
+  await app.register(swagger, {
+    openapi: {
+      openapi: "3.1.0",
+      info: { title: "Gymko API", version: "0.1.0" },
+    },
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ZodError)
+      return reply
+        .code(422)
+        .send({ code: "VALIDATION_FAILED", correlationId: request.id });
+    if (error instanceof Error && error.message === "ADULTS_ONLY")
+      return reply
+        .code(422)
+        .send({ code: "ADULTS_ONLY", correlationId: request.id });
+    request.log.error(
+      { err: error, correlationId: request.id },
+      "request failed",
+    );
+    return reply
+      .code(500)
+      .send({ code: "INTERNAL_ERROR", correlationId: request.id });
+  });
+
+  app.get("/health/live", async () => ({ status: "live" }));
+  app.get("/health/ready", async (_request, reply) => {
+    try {
+      options.database.prepare("SELECT 1").get();
+      return { status: "ready", database: "ok" };
+    } catch {
+      return reply.code(503).send({ status: "not_ready", database: "error" });
+    }
+  });
+
+  app.post("/v1/auth/register", async (request, reply) => {
+    const input = registerSchema.parse(request.body);
+    if (!isAdult(input.birthDate))
+      return reply
+        .code(422)
+        .send({ code: "ADULTS_ONLY", correlationId: request.id });
+    const userId = newUserId();
+    const passwordHash = await hashPassword(input.password);
+    try {
+      options.database.transaction(() => {
+        options.database
+          .prepare(
+            "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
+          )
+          .run(userId, input.email, passwordHash, new Date().toISOString());
+        if (!consumeInvite(options.database, input.inviteCode, userId))
+          throw new Error("INVALID_INVITE");
+      })();
+    } catch (error) {
+      if (error instanceof Error && error.message === "INVALID_INVITE")
+        return reply
+          .code(403)
+          .send({ code: "INVALID_INVITE", correlationId: request.id });
+      if (error instanceof Error && error.message.includes("UNIQUE"))
+        return reply
+          .code(409)
+          .send({ code: "EMAIL_EXISTS", correlationId: request.id });
+      throw error;
+    }
+    const session = createSession(options.database, userId);
+    reply.header(
+      "set-cookie",
+      sessionCookie(session, options.secureCookies ?? false),
+    );
+    return reply.code(201).send({ userId });
+  });
+
+  app.post("/v1/auth/login", async (request, reply) => {
+    const input = credentialsSchema.parse(request.body);
+    const user = options.database
+      .prepare(
+        "SELECT id,password_hash as passwordHash FROM users WHERE email=?",
+      )
+      .get(input.email) as { id: string; passwordHash: string } | undefined;
+    if (!user || !(await verifyPassword(user.passwordHash, input.password)))
+      return reply
+        .code(401)
+        .send({ code: "INVALID_CREDENTIALS", correlationId: request.id });
+    reply.header(
+      "set-cookie",
+      sessionCookie(
+        createSession(options.database, user.id),
+        options.secureCookies ?? false,
+      ),
+    );
+    return { ok: true };
+  });
+
+  app.post("/v1/auth/logout", async (request, reply) => {
+    const raw = request.cookies.gymko_session;
+    if (raw)
+      options.database
+        .prepare("DELETE FROM sessions WHERE id_hash=?")
+        .run(sha256(raw));
+    reply.header(
+      "set-cookie",
+      "gymko_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+    );
+    return { ok: true };
+  });
+
+  app.get("/v1/me/profile", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor || !actor.scopes.has("profile:read"))
+      return reply.code(actor ? 403 : 401).send({
+        code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+        correlationId: request.id,
+      });
+    const profile = getProfile(options.database, actor.userId);
+    return (
+      profile ??
+      reply
+        .code(404)
+        .send({ code: "PROFILE_NOT_FOUND", correlationId: request.id })
+    );
+  });
+
+  app.put("/v1/me/profile", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor || !actor.scopes.has("profile:write"))
+      return reply.code(actor ? 403 : 401).send({
+        code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+        correlationId: request.id,
+      });
+    return updateProfile(
+      options.database,
+      actor.userId,
+      request.body,
+      request.id,
+    );
+  });
+
+  app.post("/v1/me/tokens", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor || actor.kind !== "session")
+      return reply.code(actor ? 403 : 401).send({
+        code: actor ? "SESSION_REQUIRED" : "UNAUTHENTICATED",
+        correlationId: request.id,
+      });
+    const body = (request.body ?? {}) as {
+      name?: unknown;
+      scopes?: unknown;
+      expiresAt?: unknown;
+    };
+    const name =
+      typeof body.name === "string" && body.name.trim()
+        ? body.name.trim().slice(0, 80)
+        : "Hermes";
+    const scopes = Array.isArray(body.scopes)
+      ? body.scopes.filter(
+          (scope): scope is string =>
+            scope === "profile:read" || scope === "profile:write",
+        )
+      : ["profile:read"];
+    if (scopes.length === 0)
+      return reply
+        .code(422)
+        .send({ code: "INVALID_SCOPES", correlationId: request.id });
+    const raw = `gko_${randomOpaque()}`;
+    const tokenId = id("pat");
+    options.database
+      .prepare(
+        "INSERT INTO personal_access_tokens(id,user_id,name,prefix,token_hash,scopes,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        tokenId,
+        actor.userId,
+        name,
+        raw.slice(0, 12),
+        sha256(raw),
+        JSON.stringify(scopes),
+        typeof body.expiresAt === "string" ? body.expiresAt : null,
+        new Date().toISOString(),
+      );
+    options.database
+      .prepare(
+        "INSERT INTO audit_events(id,actor_user_id,action,subject_type,subject_id,correlation_id,created_at) VALUES(?,?,'pat.created','pat',?,?,?)",
+      )
+      .run(
+        id("aud"),
+        actor.userId,
+        tokenId,
+        request.id,
+        new Date().toISOString(),
+      );
+    return reply
+      .code(201)
+      .send({ id: tokenId, token: raw, prefix: raw.slice(0, 12), scopes });
+  });
+
+  app.get("/", async (_request, reply) =>
+    reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Gymko</h1><p>Private, agent-first fitness profile.</p><p><a href="/signup">Use an invite</a></p><form method="post" action="/web/login"><input name="email" type="email" placeholder="Email" required><input name="password" type="password" placeholder="Password" required><button>Log in</button></form>`,
+        ),
+      ),
+  );
+  app.get("/signup", async (_request, reply) =>
+    reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Use your invite</h1><form method="post" action="/web/signup"><input name="inviteCode" placeholder="Invite code" required><input name="email" type="email" placeholder="Email" required><input name="password" type="password" minlength="12" placeholder="Password" required><input name="birthDate" type="date" required><button>Create account</button></form>`,
+        ),
+      ),
+  );
+  app.post("/web/signup", async (request, reply) => {
+    const input = registerSchema.parse(request.body);
+    if (!isAdult(input.birthDate))
+      return reply
+        .code(422)
+        .type("text/html")
+        .send(html("<p>Gymko M0 supports adults only.</p>"));
+    const userId = newUserId();
+    const passwordHash = await hashPassword(input.password);
+    try {
+      options.database.transaction(() => {
+        options.database
+          .prepare(
+            "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
+          )
+          .run(userId, input.email, passwordHash, new Date().toISOString());
+        if (!consumeInvite(options.database, input.inviteCode, userId))
+          throw new Error("INVALID_INVITE");
+      })();
+    } catch (error) {
+      if (error instanceof Error && error.message === "INVALID_INVITE")
+        return reply
+          .code(403)
+          .type("text/html")
+          .send(html("<p>Invite is invalid or already used.</p>"));
+      if (error instanceof Error && error.message.includes("UNIQUE"))
+        return reply
+          .code(409)
+          .type("text/html")
+          .send(html("<p>Account already exists.</p>"));
+      throw error;
+    }
+    reply.header(
+      "set-cookie",
+      sessionCookie(
+        createSession(options.database, userId),
+        options.secureCookies ?? false,
+      ),
+    );
+    return reply.redirect("/profile");
+  });
+  app.post("/web/login", async (request, reply) => {
+    const input = credentialsSchema.parse(request.body);
+    const user = options.database
+      .prepare(
+        "SELECT id,password_hash as passwordHash FROM users WHERE email=?",
+      )
+      .get(input.email) as { id: string; passwordHash: string } | undefined;
+    if (!user || !(await verifyPassword(user.passwordHash, input.password)))
+      return reply
+        .code(401)
+        .type("text/html")
+        .send(html("<p>Login failed.</p>"));
+    reply.header(
+      "set-cookie",
+      sessionCookie(
+        createSession(options.database, user.id),
+        options.secureCookies ?? false,
+      ),
+    );
+    return reply.redirect("/profile");
+  });
+  app.get("/profile", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.redirect("/");
+    const profile = getProfile(options.database, actor.userId);
+    return reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile</button></form><form method="post" action="/web/token"><button>Create read-only agent token</button></form>`,
+        ),
+      );
+  });
+  app.post("/profile", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.code(401).send("Unauthorized");
+    const body = request.body as Record<string, string>;
+    updateProfile(
+      options.database,
+      actor.userId,
+      {
+        ...body,
+        heightCm: Number(body.heightCm),
+        weightKg: Number(body.weightKg),
+      },
+      request.id,
+    );
+    return reply.redirect("/profile");
+  });
+  app.post("/web/token", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.code(401).send("Unauthorized");
+    const raw = `gko_${randomOpaque()}`;
+    const tokenId = id("pat");
+    options.database
+      .prepare(
+        "INSERT INTO personal_access_tokens(id,user_id,name,prefix,token_hash,scopes,created_at) VALUES(?,?,?,?,?,?,?)",
+      )
+      .run(
+        tokenId,
+        actor.userId,
+        "Hermes",
+        raw.slice(0, 12),
+        sha256(raw),
+        JSON.stringify(["profile:read"]),
+        new Date().toISOString(),
+      );
+    return reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Copy this token now</h1><p>It will not be shown again.</p><code>${raw}</code>`,
+        ),
+      );
+  });
+  return app;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(
+    /[&<>'"]/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[
+        char
+      ]!,
+  );
+}

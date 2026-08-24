@@ -56,7 +56,14 @@ Gymko is intended for general, non-clinical fitness and nutrition support for ad
 
 ## Development
 
-The runtime scaffold and development commands will be added with the first vertical implementation slice. Until then, this repository contains the public architecture contract used to guide implementation.
+```bash
+pnpm install
+pnpm test
+pnpm typecheck
+pnpm dev
+```
+
+Copy `.env.example` to a secret local environment file, create an invite through the server-side `createInvite` helper/admin bootstrap, then register through `POST /v1/auth/register`. M0 provides invite-controlled credentials, profile REST/web flows, scoped PATs, MCP service tools, Docker Compose, and restore-tested SQLite backups. See `docs/deployment.md`.
 
 ## License
 

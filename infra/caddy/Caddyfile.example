@@ -1,0 +1,9 @@
+gymko.example.com {
+  encode zstd gzip
+  reverse_proxy gymko:3000
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options nosniff
+    Referrer-Policy no-referrer
+  }
+}

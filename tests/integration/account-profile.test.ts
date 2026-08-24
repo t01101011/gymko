@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "../../apps/server/src/app.js";
+import { createInvite } from "../../apps/server/src/auth.js";
+import { openDatabase } from "../../apps/server/src/database.js";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+async function setup() {
+  const database = openDatabase(":memory:");
+  cleanups.push(() => database.close());
+  const app = await createApp({
+    database,
+    sessionSecret: "test-secret-that-is-long-enough",
+  });
+  cleanups.push(() => void app.close());
+  return { app, database };
+}
+
+async function register(
+  app: Awaited<ReturnType<typeof createApp>>,
+  inviteCode: string,
+  email: string,
+) {
+  return app.inject({
+    method: "POST",
+    url: "/v1/auth/register",
+    payload: {
+      inviteCode,
+      email,
+      password: "correct horse battery staple",
+      birthDate: "1990-04-12",
+    },
+  });
+}
+
+describe("invited account and canonical profile", () => {
+  it("rejects an invalid invite and a minor, then consumes a valid invite once", async () => {
+    const { app, database } = await setup();
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+
+    expect(
+      (await register(app, "wrong-invite", "wrong@example.com")).statusCode,
+    ).toBe(403);
+    const minor = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        inviteCode: invite,
+        email: "minor@example.com",
+        password: "correct horse battery staple",
+        birthDate: "2012-04-12",
+      },
+    });
+    expect(minor.statusCode).toBe(422);
+
+    const accepted = await register(app, invite, "adult@example.com");
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.headers["set-cookie"]).toContain("gymko_session=");
+    expect((await register(app, invite, "second@example.com")).statusCode).toBe(
+      403,
+    );
+  });
+
+  it("logs in and saves only the authenticated user's profile", async () => {
+    const { app, database } = await setup();
+    const inviteA = await createInvite(database, new Date(Date.now() + 60_000));
+    const inviteB = await createInvite(database, new Date(Date.now() + 60_000));
+    const registrationA = await register(app, inviteA, "a@example.com");
+    await register(app, inviteB, "b@example.com");
+    const setCookieA = registrationA.headers["set-cookie"];
+    const cookieA = (
+      Array.isArray(setCookieA) ? setCookieA[0] : setCookieA
+    )?.split(";")[0];
+
+    const profile = {
+      displayName: "Adult A",
+      birthDate: "1990-04-12",
+      heightCm: 180,
+      weightKg: 80,
+      timezone: "Asia/Ho_Chi_Minh",
+      goal: "general_fitness",
+      consentVersion: "m0-v1",
+    };
+    const updated = await app.inject({
+      method: "PUT",
+      url: "/v1/me/profile",
+      headers: { cookie: cookieA! },
+      payload: profile,
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject(profile);
+
+    const unauthenticated = await app.inject({
+      method: "GET",
+      url: "/v1/me/profile",
+    });
+    expect(unauthenticated.statusCode).toBe(401);
+
+    const loginB = await app.inject({
+      method: "POST",
+      url: "/v1/auth/login",
+      payload: {
+        email: "b@example.com",
+        password: "correct horse battery staple",
+      },
+    });
+    const setCookieB = loginB.headers["set-cookie"];
+    const cookieB = (
+      Array.isArray(setCookieB) ? setCookieB[0] : setCookieB
+    )?.split(";")[0];
+    const readB = await app.inject({
+      method: "GET",
+      url: "/v1/me/profile",
+      headers: { cookie: cookieB! },
+    });
+    expect(readB.statusCode).toBe(404);
+    expect(JSON.stringify(readB.json())).not.toContain("Adult A");
+
+    const audit = database
+      .prepare(
+        "select action from audit_events where action = 'profile.updated'",
+      )
+      .all();
+    expect(audit).toHaveLength(1);
+  });
+});
