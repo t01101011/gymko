@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,6 +39,19 @@ describe("backup and clean restore", () => {
 
     execFileSync(process.execPath, ["scripts/backup.mjs", source, backup], {
       cwd: process.cwd(),
+    });
+    expect(existsSync(`${backup}.manifest.json`)).toBe(true);
+    expect(existsSync(`${backup}.tmp`)).toBe(false);
+    writeFileSync(backup, "corrupt");
+    expect(() =>
+      execFileSync(process.execPath, ["scripts/backup.mjs", source, backup], {
+        cwd: process.cwd(),
+      }),
+    ).not.toThrow();
+    expect(
+      JSON.parse(readFileSync(`${backup}.manifest.json`, "utf8")),
+    ).toMatchObject({
+      schemaVersion: 1,
     });
     expect(
       execFileSync(process.execPath, ["scripts/restore-smoke.mjs", backup], {

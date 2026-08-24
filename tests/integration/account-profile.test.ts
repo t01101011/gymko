@@ -57,6 +57,24 @@ describe("invited account and canonical profile", () => {
     const accepted = await register(app, invite, "adult@example.com");
     expect(accepted.statusCode).toBe(201);
     expect(accepted.headers["set-cookie"]).toContain("gymko_session=");
+    expect(
+      database
+        .prepare("select providerId from auth_accounts where userId = ?")
+        .get(accepted.json<{ userId: string }>().userId),
+    ).toEqual({ providerId: "credential" });
+    const betterLogin = await app.inject({
+      method: "POST",
+      url: "/v1/auth/better/sign-in/email",
+      headers: { origin: "http://localhost" },
+      payload: {
+        email: "adult@example.com",
+        password: "correct horse battery staple",
+      },
+    });
+    expect(betterLogin.statusCode).toBe(200);
+    expect(betterLogin.headers["set-cookie"]).toContain(
+      "better-auth.session_token=",
+    );
     expect((await register(app, invite, "second@example.com")).statusCode).toBe(
       403,
     );
@@ -85,7 +103,7 @@ describe("invited account and canonical profile", () => {
     const updated = await app.inject({
       method: "PUT",
       url: "/v1/me/profile",
-      headers: { cookie: cookieA! },
+      headers: { cookie: cookieA!, origin: "http://localhost" },
       payload: profile,
     });
     expect(updated.statusCode).toBe(200);
@@ -123,5 +141,38 @@ describe("invited account and canonical profile", () => {
       )
       .all();
     expect(audit).toHaveLength(1);
+  });
+
+  it("rejects cross-site and origin-less cookie-authenticated mutations", async () => {
+    const { app, database } = await setup();
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const registration = await register(app, invite, "csrf@example.com");
+    const setCookie = registration.headers["set-cookie"];
+    const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(
+      ";",
+    )[0];
+    const profile = {
+      displayName: "CSRF Target",
+      birthDate: "1990-04-12",
+      heightCm: 180,
+      weightKg: 80,
+      timezone: "UTC",
+      goal: "general_fitness",
+      consentVersion: "m0-v1",
+    };
+
+    for (const origin of [undefined, "https://attacker.example"]) {
+      const response = await app.inject({
+        method: "PUT",
+        url: "/v1/me/profile",
+        headers: { cookie: cookie!, ...(origin ? { origin } : {}) },
+        payload: profile,
+      });
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toMatchObject({ code: "CSRF_REJECTED" });
+    }
+    expect(
+      database.prepare("select count(*) as count from profiles").get(),
+    ).toEqual({ count: 0 });
   });
 });

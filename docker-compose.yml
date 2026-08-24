@@ -7,8 +7,11 @@ services:
       PORT: 3000
       DATABASE_PATH: /data/gymko.db
       SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET}
+      TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-http://localhost}
     volumes:
       - gymko-data:/data
+    ports:
+      - "${GYMKO_BIND_ADDRESS:-127.0.0.1}:${GYMKO_PORT:-3310}:3000"
     expose:
       - "3000"
     read_only: true

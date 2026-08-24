@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import swagger from "@fastify/swagger";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { betterAuth } from "better-auth";
 import Fastify from "fastify";
 import { ZodError } from "zod";
 import type { GymkoDatabase } from "./database.js";
@@ -15,6 +17,7 @@ import {
   verifyPassword,
 } from "./auth.js";
 import { credentialsSchema, isAdult, registerSchema } from "./contracts.js";
+import { createGymkoMcpServer } from "./mcp-server.js";
 import { getProfile, updateProfile } from "./profile-service.js";
 import { id, randomOpaque, sha256 } from "./security.js";
 
@@ -22,6 +25,7 @@ export interface AppOptions {
   database: GymkoDatabase;
   sessionSecret: string;
   secureCookies?: boolean;
+  trustedOrigins?: string[];
 }
 const html = (body: string) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gymko</title><style>body{max-width:45rem;margin:3rem auto;padding:1rem;font:16px system-ui;background:#101014;color:#eee}input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;box-sizing:border-box}button{background:#b7ff3c;color:#101014;border:0;font-weight:700}code{overflow-wrap:anywhere}</style><body>${body}</body></html>`;
@@ -47,6 +51,45 @@ export async function createApp(options: AppOptions) {
       openapi: "3.1.0",
       info: { title: "Gymko API", version: "0.1.0" },
     },
+  });
+
+  const auth = betterAuth({
+    database: options.database,
+    secret: options.sessionSecret,
+    baseURL: options.trustedOrigins?.[0] ?? "http://localhost",
+    basePath: "/v1/auth/better",
+    trustedOrigins: options.trustedOrigins ?? ["http://localhost"],
+    emailAndPassword: {
+      enabled: true,
+      password: {
+        hash: hashPassword,
+        verify: ({ hash, password }) => verifyPassword(hash, password),
+      },
+    },
+    user: { modelName: "users" },
+    session: { modelName: "auth_sessions" },
+    account: { modelName: "auth_accounts" },
+    verification: { modelName: "auth_verifications" },
+    advanced: { useSecureCookies: options.secureCookies ?? false },
+  });
+
+  const trustedOrigins = new Set(
+    options.trustedOrigins ?? ["http://localhost"],
+  );
+  app.addHook("preHandler", async (request, reply) => {
+    if (
+      !request.cookies.gymko_session ||
+      !["POST", "PUT", "PATCH", "DELETE"].includes(request.method) ||
+      request.url.startsWith("/v1/auth/") ||
+      request.url.startsWith("/web/login") ||
+      request.url.startsWith("/web/signup")
+    )
+      return;
+    const origin = request.headers.origin;
+    if (!origin || !trustedOrigins.has(origin))
+      return reply
+        .code(403)
+        .send({ code: "CSRF_REJECTED", correlationId: request.id });
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -92,6 +135,20 @@ export async function createApp(options: AppOptions) {
             "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
           )
           .run(userId, input.email, passwordHash, new Date().toISOString());
+        options.database
+          .prepare(
+            "INSERT INTO auth_accounts(id,issuer,accountId,providerId,userId,password,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?)",
+          )
+          .run(
+            id("acc"),
+            "local:credential",
+            userId,
+            "credential",
+            userId,
+            passwordHash,
+            new Date().toISOString(),
+            new Date().toISOString(),
+          );
         if (!consumeInvite(options.database, input.inviteCode, userId))
           throw new Error("INVALID_INVITE");
       })();
@@ -148,6 +205,22 @@ export async function createApp(options: AppOptions) {
     return { ok: true };
   });
 
+  app.all("/v1/auth/better/*", async (request, reply) => {
+    const response = await auth.handler(
+      new Request(new URL(request.raw.url ?? "/", "http://localhost"), {
+        method: request.method,
+        headers: request.headers as HeadersInit,
+        body:
+          request.method === "GET" || request.method === "HEAD"
+            ? undefined
+            : JSON.stringify(request.body ?? {}),
+      }),
+    );
+    reply.code(response.status);
+    response.headers.forEach((value, key) => reply.header(key, value));
+    return reply.send(Buffer.from(await response.arrayBuffer()));
+  });
+
   app.get("/v1/me/profile", async (request, reply) => {
     const actor = authenticate(options.database, request);
     if (!actor || !actor.scopes.has("profile:read"))
@@ -177,6 +250,26 @@ export async function createApp(options: AppOptions) {
       request.body,
       request.id,
     );
+  });
+
+  app.post("/mcp", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor)
+      return reply
+        .code(401)
+        .send({ code: "UNAUTHENTICATED", correlationId: request.id });
+    const server = createGymkoMcpServer(options.database, actor, request.id);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await server.connect(transport);
+    reply.hijack();
+    try {
+      await transport.handleRequest(request.raw, reply.raw, request.body);
+    } finally {
+      await server.close();
+    }
   });
 
   app.post("/v1/me/tokens", async (request, reply) => {
@@ -271,6 +364,20 @@ export async function createApp(options: AppOptions) {
             "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
           )
           .run(userId, input.email, passwordHash, new Date().toISOString());
+        options.database
+          .prepare(
+            "INSERT INTO auth_accounts(id,issuer,accountId,providerId,userId,password,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?)",
+          )
+          .run(
+            id("acc"),
+            "local:credential",
+            userId,
+            "credential",
+            userId,
+            passwordHash,
+            new Date().toISOString(),
+            new Date().toISOString(),
+          );
         if (!consumeInvite(options.database, input.inviteCode, userId))
           throw new Error("INVALID_INVITE");
       })();

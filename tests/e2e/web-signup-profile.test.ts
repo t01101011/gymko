@@ -45,4 +45,44 @@ describe("browser happy path", () => {
     expect(profile.statusCode).toBe(200);
     expect(profile.body).toContain("Your profile");
   });
+
+  it("rejects a hostile-origin browser profile submission", async () => {
+    const database = openDatabase(":memory:");
+    cleanups.push(() => database.close());
+    const app = await createApp({
+      database,
+      sessionSecret: "test-secret-that-is-long-enough",
+    });
+    cleanups.push(() => void app.close());
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const signup = await app.inject({
+      method: "POST",
+      url: "/web/signup",
+      payload: {
+        inviteCode: invite,
+        email: "browser-csrf@example.com",
+        password: "correct horse battery staple",
+        birthDate: "1990-04-12",
+      },
+    });
+    const setCookie = signup.headers["set-cookie"];
+    const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(
+      ";",
+    )[0];
+    const response = await app.inject({
+      method: "POST",
+      url: "/profile",
+      headers: { cookie: cookie!, origin: "https://attacker.example" },
+      payload: {
+        displayName: "Owned",
+        birthDate: "1990-04-12",
+        heightCm: "170",
+        weightKg: "70",
+        timezone: "UTC",
+        goal: "general_fitness",
+        consentVersion: "m0-v1",
+      },
+    });
+    expect(response.statusCode).toBe(403);
+  });
 });

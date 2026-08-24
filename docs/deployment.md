@@ -6,9 +6,9 @@ Run `infra/scripts/vps62-preflight.sh` over SSH and save its output. Review capa
 
 ## Deploy
 
-1. Select a new unoccupied internal route/port and an isolated `/srv/gymko` directory.
+1. Select a new unoccupied internal route/port and an isolated `/srv/gymko` directory. The Compose default binds only `127.0.0.1:3310`; override with `GYMKO_PORT` only after checking listeners.
 2. Generate `SESSION_SECRET` with at least 32 random bytes; keep it outside Git.
-3. Run `docker compose config`, then `docker compose build`.
+3. Set `TRUSTED_ORIGINS` to the exact public origin(s), comma-separated, then run `docker compose config` and `docker compose build`.
 4. Start only Gymko: `docker compose up -d gymko`.
 5. Verify `/health/live` and `/health/ready` from the host before adding the reviewed Caddy route.
 6. Add only the Gymko virtual host from `infra/caddy/Caddyfile.example`; validate the complete Caddy config before any reviewed reload.

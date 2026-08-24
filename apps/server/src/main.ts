@@ -10,6 +10,10 @@ const app = await createApp({
   database,
   sessionSecret: process.env.SESSION_SECRET ?? "development-only-change-me",
   secureCookies: process.env.NODE_ENV === "production",
+  trustedOrigins: (process.env.TRUSTED_ORIGINS ?? "http://localhost")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean),
 });
 const port = Number(process.env.PORT ?? 3000);
 await app.listen({ host: "0.0.0.0", port });

@@ -20,5 +20,5 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
-      - run: docker compose config
+      - run: SESSION_SECRET=ci-compose-validation-secret docker compose config
       - run: docker build -t gymko:m0 .
