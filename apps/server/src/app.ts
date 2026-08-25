@@ -28,7 +28,42 @@ export interface AppOptions {
   trustedOrigins?: string[];
 }
 const html = (body: string) =>
-  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gymko</title><style>body{max-width:45rem;margin:3rem auto;padding:1rem;font:16px system-ui;background:#101014;color:#eee}input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;box-sizing:border-box}button{background:#b7ff3c;color:#101014;border:0;font-weight:700}code{overflow-wrap:anywhere}</style><body>${body}</body></html>`;
+  `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gymko</title><style>body{max-width:45rem;margin:3rem auto;padding:1rem;font:16px system-ui;background:#101014;color:#eee}label{display:block;margin-top:.75rem;font-weight:600}input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;min-width:0;min-height:44px;box-sizing:border-box}input,select{background:#fff;color:#101014;border:1px solid #aaa;border-radius:2px;-webkit-text-fill-color:#101014}input[type=date]{font:inherit;color:#101014;color-scheme:light;-webkit-appearance:none;appearance:none}input[type=date]::-webkit-date-and-time-value{color:#101014;text-align:left}button{background:#b7ff3c;color:#101014;border:0;font-weight:700}code{overflow-wrap:anywhere}</style><body>${body}</body></html>`;
+
+function createPersonalAccessToken(
+  database: GymkoDatabase,
+  userId: string,
+  name: string,
+  scopes: string[],
+  correlationId: string,
+  expiresAt: string | null = null,
+) {
+  const raw = `gko_${randomOpaque()}`;
+  const tokenId = id("pat");
+  const createdAt = new Date().toISOString();
+  database.transaction(() => {
+    database
+      .prepare(
+        "INSERT INTO personal_access_tokens(id,user_id,name,prefix,token_hash,scopes,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        tokenId,
+        userId,
+        name,
+        raw.slice(0, 12),
+        sha256(raw),
+        JSON.stringify(scopes),
+        expiresAt,
+        createdAt,
+      );
+    database
+      .prepare(
+        "INSERT INTO audit_events(id,actor_user_id,action,subject_type,subject_id,correlation_id,created_at) VALUES(?,?,'pat.created','pat',?,?,?)",
+      )
+      .run(id("aud"), userId, tokenId, correlationId, createdAt);
+  })();
+  return { id: tokenId, token: raw, prefix: raw.slice(0, 12), scopes };
+}
 
 export async function createApp(options: AppOptions) {
   if (options.sessionSecret.length < 16)
@@ -298,36 +333,18 @@ export async function createApp(options: AppOptions) {
       return reply
         .code(422)
         .send({ code: "INVALID_SCOPES", correlationId: request.id });
-    const raw = `gko_${randomOpaque()}`;
-    const tokenId = id("pat");
-    options.database
-      .prepare(
-        "INSERT INTO personal_access_tokens(id,user_id,name,prefix,token_hash,scopes,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?)",
-      )
-      .run(
-        tokenId,
-        actor.userId,
-        name,
-        raw.slice(0, 12),
-        sha256(raw),
-        JSON.stringify(scopes),
-        typeof body.expiresAt === "string" ? body.expiresAt : null,
-        new Date().toISOString(),
-      );
-    options.database
-      .prepare(
-        "INSERT INTO audit_events(id,actor_user_id,action,subject_type,subject_id,correlation_id,created_at) VALUES(?,?,'pat.created','pat',?,?,?)",
-      )
-      .run(
-        id("aud"),
-        actor.userId,
-        tokenId,
-        request.id,
-        new Date().toISOString(),
-      );
     return reply
       .code(201)
-      .send({ id: tokenId, token: raw, prefix: raw.slice(0, 12), scopes });
+      .send(
+        createPersonalAccessToken(
+          options.database,
+          actor.userId,
+          name,
+          scopes,
+          request.id,
+          typeof body.expiresAt === "string" ? body.expiresAt : null,
+        ),
+      );
   });
 
   app.get("/", async (_request, reply) =>
@@ -344,7 +361,7 @@ export async function createApp(options: AppOptions) {
       .type("text/html")
       .send(
         html(
-          `<h1>Use your invite</h1><form method="post" action="/web/signup"><input name="inviteCode" placeholder="Invite code" required><input name="email" type="email" placeholder="Email" required><input name="password" type="password" minlength="12" placeholder="Password" required><input name="birthDate" type="date" required><button>Create account</button></form>`,
+          `<h1>Use your invite</h1><form method="post" action="/web/signup"><label for="signup-invite">Invite code</label><input id="signup-invite" name="inviteCode" autocomplete="one-time-code" required><label for="signup-email">Email</label><input id="signup-email" name="email" type="email" autocomplete="email" required><label for="signup-password">Password</label><input id="signup-password" name="password" type="password" minlength="12" autocomplete="new-password" required><label for="signup-birth-date">Date of birth</label><input id="signup-birth-date" name="birthDate" type="date" autocomplete="bday" required><button>Create account</button></form>`,
         ),
       ),
   );
@@ -432,7 +449,7 @@ export async function createApp(options: AppOptions) {
       .type("text/html")
       .send(
         html(
-          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile</button></form><form method="post" action="/web/token"><button>Create read-only agent token</button></form>`,
+          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile and create agent token</button></form>`,
         ),
       );
   });
@@ -450,31 +467,36 @@ export async function createApp(options: AppOptions) {
       },
       request.id,
     );
-    return reply.redirect("/profile");
-  });
-  app.post("/web/token", async (request, reply) => {
-    const actor = authenticate(options.database, request);
-    if (!actor) return reply.code(401).send("Unauthorized");
-    const raw = `gko_${randomOpaque()}`;
-    const tokenId = id("pat");
-    options.database
-      .prepare(
-        "INSERT INTO personal_access_tokens(id,user_id,name,prefix,token_hash,scopes,created_at) VALUES(?,?,?,?,?,?,?)",
-      )
-      .run(
-        tokenId,
-        actor.userId,
-        "Hermes",
-        raw.slice(0, 12),
-        sha256(raw),
-        JSON.stringify(["profile:read"]),
-        new Date().toISOString(),
-      );
+    const created = createPersonalAccessToken(
+      options.database,
+      actor.userId,
+      "Hermes",
+      ["profile:read"],
+      request.id,
+    );
     return reply
       .type("text/html")
       .send(
         html(
-          `<h1>Copy this token now</h1><p>It will not be shown again.</p><code>${raw}</code>`,
+          `<h1>Profile saved</h1><p>Your read-only agent token was created automatically. Copy it now; it will not be shown again.</p><code>${created.token}</code><p><a href="/profile">Back to profile</a></p>`,
+        ),
+      );
+  });
+  app.post("/web/token", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.code(401).send("Unauthorized");
+    const created = createPersonalAccessToken(
+      options.database,
+      actor.userId,
+      "Hermes",
+      ["profile:read"],
+      request.id,
+    );
+    return reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Copy this token now</h1><p>It will not be shown again.</p><code>${created.token}</code>`,
         ),
       );
   });

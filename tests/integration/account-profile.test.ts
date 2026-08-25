@@ -36,6 +36,28 @@ async function register(
 }
 
 describe("invited account and canonical profile", () => {
+  it("renders labeled date fields with an explicit iOS-readable color", async () => {
+    const { app } = await setup();
+
+    const signup = await app.inject({ method: "GET", url: "/signup" });
+
+    expect(signup.statusCode).toBe(200);
+    expect(signup.body).toContain('for="signup-birth-date"');
+    expect(signup.body).toContain(
+      'id="signup-birth-date" name="birthDate" type="date"',
+    );
+    expect(signup.body).toContain(
+      "input[type=date]{font:inherit;color:#101014",
+    );
+    expect(signup.body).toContain(
+      "input[type=date]::-webkit-date-and-time-value{color:#101014",
+    );
+    expect(signup.body).toContain(
+      "input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;min-width:0;min-height:44px",
+    );
+    expect(signup.body).toContain("input[type=date]{font:inherit");
+  });
+
   it("rejects an invalid invite and a minor, then consumes a valid invite once", async () => {
     const { app, database } = await setup();
     const invite = await createInvite(database, new Date(Date.now() + 60_000));

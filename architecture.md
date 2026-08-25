@@ -227,7 +227,28 @@ sequenceDiagram
 
 ## Deployment topology
 
-The first supported topology is a single VPS:
+Gymko uses a two-environment promotion topology. `.141` is the dev/build/staging host; `vps62` (`100.80.129.49`) is the production host. The production application itself remains a single-VPS, single-writer deployment:
+
+```text
+.141 dev/build/staging
+  ├─ source, tests, builds
+  ├─ disposable staging runtime + test-only data
+  ├─ staging URL: 127.0.0.1:3311
+  └─ production tunnel: 127.0.0.1:13310 → vps62:3310
+
+                    explicit user approval
+                              │
+                              ▼
+
+vps62 production (100.80.129.49)
+  ├─ production runtime
+  ├─ production SQLite volume/data
+  └─ loopback application port 3310
+```
+
+Promotion is one-way and gated: build/test on `.141`, obtain explicit user approval, then commit/push/deploy to `vps62`. A successful staging test is not evidence that production was deployed, and production must not be changed merely to prepare a review build.
+
+The production serving topology is:
 
 ```text
 Internet
@@ -243,6 +264,12 @@ Internet
 
 Deployment requirements:
 
+- staging and production use separate databases, volumes, credentials, invites, and audit evidence;
+- staging uses test-only data and may be destroyed/recreated without affecting production;
+- every generated invite and every smoke/verification report names the target environment and URL;
+- local ports are intentionally distinct: `.141` staging uses `3311`, while `.141:13310` is reserved for the SSH tunnel to `vps62:3310`;
+- no local `.141:3310` Gymko listener is used, because it is ambiguous with the production application's port;
+- deployment to `vps62` requires explicit user approval after staging acceptance;
 - application listens on loopback or a private Docker network;
 - only Caddy exposes public HTTP(S);
 - persistent paths are explicit and permission-restricted;

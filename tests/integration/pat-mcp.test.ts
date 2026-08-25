@@ -77,6 +77,65 @@ describe("scoped PAT and MCP adapter", () => {
     ).toBe(403);
   });
 
+  it("web profile save creates the read-only agent token and shows it once", async () => {
+    const database = openDatabase(":memory:");
+    cleanup.push(() => database.close());
+    const app = await createApp({
+      database,
+      sessionSecret: "test-secret-that-is-long-enough",
+    });
+    cleanup.push(() => void app.close());
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const registration = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        inviteCode: invite,
+        email: "profile-token@example.com",
+        password: "correct horse battery staple",
+        birthDate: "1990-04-12",
+      },
+    });
+    const header = registration.headers["set-cookie"];
+    const cookie = (Array.isArray(header) ? header[0] : header)?.split(";")[0];
+
+    const saved = await app.inject({
+      method: "POST",
+      url: "/profile",
+      headers: { cookie: cookie!, origin: "http://localhost" },
+      payload: {
+        displayName: "Profile Token",
+        birthDate: "1990-04-12",
+        heightCm: "180",
+        weightKg: "80",
+        timezone: "Asia/Ho_Chi_Minh",
+        goal: "general_fitness",
+        consentVersion: "m0-v1",
+      },
+    });
+
+    expect(saved.statusCode).toBe(200);
+    expect(saved.headers["content-type"]).toContain("text/html");
+    expect(saved.body).toContain("Profile saved");
+    const token = saved.body.match(/gko_[A-Za-z0-9_-]+/)?.[0];
+    expect(token).toBeDefined();
+    expect(
+      JSON.stringify(
+        database.prepare("select * from personal_access_tokens").all(),
+      ),
+    ).not.toContain(token);
+    expect(
+      database.prepare("select scopes from personal_access_tokens").get(),
+    ).toEqual({ scopes: JSON.stringify(["profile:read"]) });
+
+    const profilePage = await app.inject({
+      method: "GET",
+      url: "/profile",
+      headers: { cookie: cookie! },
+    });
+    expect(profilePage.body).not.toContain("Create read-only agent token");
+  });
+
   it("rejects cross-site PAT creation with a valid session cookie", async () => {
     const database = openDatabase(":memory:");
     cleanup.push(() => database.close());
