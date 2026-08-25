@@ -35,6 +35,76 @@ export interface AppOptions {
 const html = (body: string) =>
   `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Gymko</title><style>body{max-width:45rem;margin:3rem auto;padding:1rem;font:16px system-ui;background:#101014;color:#eee}label{display:block;margin-top:.75rem;font-weight:600}input,select,button{display:block;margin:.5rem 0;padding:.65rem;width:100%;min-width:0;min-height:44px;box-sizing:border-box}input,select{background:#fff;color:#101014;border:1px solid #aaa;border-radius:2px;-webkit-text-fill-color:#101014}input[type=date]{font:inherit;color:#101014;color-scheme:light;-webkit-appearance:none;appearance:none}input[type=date]::-webkit-date-and-time-value{color:#101014;text-align:left}button{background:#b7ff3c;color:#101014;border:0;font-weight:700}code{overflow-wrap:anywhere}</style><body>${body}</body></html>`;
 
+const dateSchema = { type: "string", format: "date" } as const;
+const errorSchema = {
+  type: "object",
+  required: ["code", "correlationId"],
+  properties: { code: { type: "string" }, correlationId: { type: "string" } },
+} as const;
+const workoutSchema = {
+  type: "object",
+  required: [
+    "date",
+    "status",
+    "engineVersion",
+    "ruleVersion",
+    "durationMinutes",
+    "exercises",
+  ],
+  properties: {
+    date: dateSchema,
+    status: {
+      type: "string",
+      enum: ["planned", "started", "completed", "skipped"],
+    },
+    engineVersion: { type: "string" },
+    ruleVersion: { type: "string" },
+    durationMinutes: { type: "integer" },
+    exercises: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["catalogId", "sets", "reps", "restSeconds"],
+        properties: {
+          catalogId: { type: "string" },
+          sets: { type: "integer" },
+          reps: { type: "integer" },
+          restSeconds: { type: "integer" },
+        },
+      },
+    },
+  },
+} as const;
+const vetoSchema = {
+  type: "object",
+  required: [
+    "ok",
+    "code",
+    "reasons",
+    "nextAction",
+    "engineVersion",
+    "ruleVersion",
+  ],
+  properties: {
+    ok: { type: "boolean", const: false },
+    code: {
+      type: "string",
+      enum: [
+        "SAFETY_RED_FLAG",
+        "PAIN_REQUIRES_REVIEW",
+        "CONSTRAINT_CONFLICT",
+        "DAY_UNAVAILABLE",
+        "UNSUPPORTED_CONSTRAINT",
+        "UNSUPPORTED_PREFERENCE",
+      ],
+    },
+    reasons: { type: "array", items: { type: "string" } },
+    nextAction: { type: "string" },
+    engineVersion: { type: "string" },
+    ruleVersion: { type: "string" },
+  },
+} as const;
+
 function createPersonalAccessToken(
   database: GymkoDatabase,
   userId: string,
@@ -133,7 +203,10 @@ export async function createApp(options: AppOptions) {
   });
 
   app.setErrorHandler((error, request, reply) => {
-    if (error instanceof ZodError)
+    if (
+      error instanceof ZodError ||
+      (typeof error === "object" && error !== null && "validation" in error)
+    )
       return reply
         .code(422)
         .send({ code: "VALIDATION_FAILED", correlationId: request.id });
@@ -141,6 +214,14 @@ export async function createApp(options: AppOptions) {
       return reply
         .code(422)
         .send({ code: "ADULTS_ONLY", correlationId: request.id });
+    if (
+      error instanceof Error &&
+      (error.message === "IDEMPOTENCY_CONFLICT" ||
+        error.message === "WORKOUT_TERMINAL")
+    )
+      return reply
+        .code(409)
+        .send({ code: error.message, correlationId: request.id });
     request.log.error(
       { err: error, correlationId: request.id },
       "request failed",
@@ -302,7 +383,14 @@ export async function createApp(options: AppOptions) {
           type: "object",
           required: ["date"],
           additionalProperties: false,
-          properties: { date: { type: "string", format: "date" } },
+          properties: { date: dateSchema },
+        },
+        response: {
+          200: workoutSchema,
+          201: workoutSchema,
+          401: errorSchema,
+          403: errorSchema,
+          422: { anyOf: [vetoSchema, errorSchema] },
         },
       },
     },
@@ -318,47 +406,110 @@ export async function createApp(options: AppOptions) {
         return reply
           .code(422)
           .send({ code: "VALIDATION_FAILED", correlationId: request.id });
-      const result = generateDailyPlan(options.database, actor.userId, date);
+      const result = generateDailyPlan(
+        options.database,
+        actor.userId,
+        date,
+        request.id,
+      );
       if ("veto" in result) return reply.code(422).send(result.veto);
       return reply.code(result.created ? 201 : 200).send(result.value);
     },
   );
 
-  app.get("/v1/daily-plan", async (request, reply) => {
-    const actor = authenticate(options.database, request);
-    if (!actor || !actor.scopes.has("workout:read"))
-      return reply.code(actor ? 403 : 401).send({
-        code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
-        correlationId: request.id,
-      });
-    const date = (request.query as { date?: string }).date;
-    const plan = date
-      ? getDailyPlan(options.database, actor.userId, date)
-      : null;
-    return (
-      plan ??
-      reply
-        .code(404)
-        .send({ code: "DAILY_PLAN_NOT_FOUND", correlationId: request.id })
-    );
-  });
-
-  for (const event of ["start", "complete", "skip"] as const) {
-    app.post(`/v1/daily-plan/${event}`, async (request, reply) => {
+  app.get(
+    "/v1/daily-plan",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          required: ["date"],
+          additionalProperties: false,
+          properties: { date: dateSchema },
+        },
+        response: {
+          200: workoutSchema,
+          401: errorSchema,
+          403: errorSchema,
+          404: errorSchema,
+          422: errorSchema,
+        },
+      },
+    },
+    async (request, reply) => {
       const actor = authenticate(options.database, request);
-      if (!actor || !actor.scopes.has("workout:write"))
+      if (!actor || !actor.scopes.has("workout:read"))
         return reply.code(actor ? 403 : 401).send({
           code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
           correlationId: request.id,
         });
-      const key = request.headers["idempotency-key"];
-      const date = ((request.body ?? {}) as { date?: unknown }).date;
-      if (typeof key !== "string" || typeof date !== "string")
-        return reply
-          .code(422)
-          .send({ code: "VALIDATION_FAILED", correlationId: request.id });
-      return logWorkoutEvent(options.database, actor.userId, date, event, key);
-    });
+      const date = (request.query as { date?: string }).date;
+      const plan = date
+        ? getDailyPlan(options.database, actor.userId, date)
+        : null;
+      return (
+        plan ??
+        reply
+          .code(404)
+          .send({ code: "DAILY_PLAN_NOT_FOUND", correlationId: request.id })
+      );
+    },
+  );
+
+  for (const event of ["start", "complete", "skip"] as const) {
+    app.post(
+      `/v1/daily-plan/${event}`,
+      {
+        schema: {
+          headers: {
+            type: "object",
+            required: ["idempotency-key"],
+            properties: {
+              "idempotency-key": {
+                type: "string",
+                minLength: 1,
+                maxLength: 128,
+              },
+            },
+          },
+          body: {
+            type: "object",
+            required: ["date"],
+            additionalProperties: false,
+            properties: { date: dateSchema },
+          },
+          response: {
+            200: workoutSchema,
+            401: errorSchema,
+            403: errorSchema,
+            409: errorSchema,
+            422: errorSchema,
+          },
+        },
+      },
+      async (request, reply) => {
+        const actor = authenticate(options.database, request);
+        if (!actor || !actor.scopes.has("workout:write"))
+          return reply.code(actor ? 403 : 401).send({
+            code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+            correlationId: request.id,
+          });
+        const key = request.headers["idempotency-key"];
+        const date = ((request.body ?? {}) as { date?: unknown }).date;
+        if (typeof key !== "string" || typeof date !== "string")
+          return reply
+            .code(422)
+            .send({ code: "VALIDATION_FAILED", correlationId: request.id });
+        return logWorkoutEvent(
+          options.database,
+          actor.userId,
+          date,
+          event,
+          key,
+          request.id,
+        );
+      },
+    );
   }
 
   app.post("/mcp", async (request, reply) => {
@@ -410,6 +561,19 @@ export async function createApp(options: AppOptions) {
       return reply
         .code(422)
         .send({ code: "INVALID_SCOPES", correlationId: request.id });
+    let expiresAt: string | null = null;
+    if (body.expiresAt !== undefined) {
+      if (
+        typeof body.expiresAt !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(body.expiresAt) ||
+        Number.isNaN(Date.parse(body.expiresAt)) ||
+        Date.parse(body.expiresAt) <= Date.now()
+      )
+        return reply
+          .code(422)
+          .send({ code: "INVALID_EXPIRY", correlationId: request.id });
+      expiresAt = body.expiresAt;
+    }
     return reply
       .code(201)
       .send(
@@ -419,7 +583,7 @@ export async function createApp(options: AppOptions) {
           name,
           scopes,
           request.id,
-          typeof body.expiresAt === "string" ? body.expiresAt : null,
+          expiresAt,
         ),
       );
   });
@@ -597,7 +761,12 @@ export async function createApp(options: AppOptions) {
     const date = requestedDate ?? new Date().toISOString().slice(0, 10);
     let plan = getDailyPlan(options.database, actor.userId, date);
     if (!plan) {
-      const generated = generateDailyPlan(options.database, actor.userId, date);
+      const generated = generateDailyPlan(
+        options.database,
+        actor.userId,
+        date,
+        request.id,
+      );
       if (generated.veto)
         return reply
           .code(422)
@@ -640,6 +809,7 @@ export async function createApp(options: AppOptions) {
       body.date,
       "complete",
       body.idempotencyKey,
+      request.id,
     );
     return reply.redirect(
       `/daily-workout?date=${encodeURIComponent(body.date)}`,

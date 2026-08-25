@@ -33,6 +33,7 @@ export function createGymkoMcpServer(
         date,
         "complete",
         idempotencyKey,
+        correlationId,
       );
       return {
         content: [
@@ -50,7 +51,12 @@ export function createGymkoMcpServer(
     },
     async ({ date }) => {
       if (!actor.scopes.has("workout:write")) throw new Error("SCOPE_REQUIRED");
-      const result = generateDailyPlan(database, actor.userId, date);
+      const result = generateDailyPlan(
+        database,
+        actor.userId,
+        date,
+        correlationId,
+      );
       if (result.veto) throw new Error(result.veto.code);
       return {
         content: [

@@ -39,7 +39,7 @@ const onboarding = {
   goal: "general_fitness",
   consentVersion: "m0-v1",
   experience: "beginner",
-  availabilityDays: [1, 3, 5],
+  availabilityDays: [2, 3, 5],
   sessionDurationMinutes: 20,
   limitations: [],
   painAreas: [],
@@ -153,6 +153,17 @@ describe("daily workout REST service", () => {
       database.prepare("select count(*) as count from workout_events").get(),
     ).toEqual({ count: 2 });
     expect(
+      database
+        .prepare(
+          "select action from audit_events where action like 'workout.%' order by created_at",
+        )
+        .all(),
+    ).toEqual([
+      { action: "workout.plan.generated" },
+      { action: "workout.started" },
+      { action: "workout.completed" },
+    ]);
+    expect(
       (
         await app.inject({
           method: "GET",
@@ -160,6 +171,99 @@ describe("daily workout REST service", () => {
         })
       ).statusCode,
     ).toBe(401);
+  });
+
+  it("does not regress a terminal workout state", async () => {
+    const { app, cookie } = await setup();
+    await app.inject({
+      method: "PUT",
+      url: "/v1/me/profile",
+      headers: { cookie, origin: "http://localhost" },
+      payload: onboarding,
+    });
+    await app.inject({
+      method: "POST",
+      url: "/v1/plans/generate",
+      headers: { cookie, origin: "http://localhost" },
+      payload: { date: "2026-08-25" },
+    });
+    for (const [event, key] of [
+      ["complete", "terminal-complete"],
+      ["start", "late-start"],
+      ["skip", "late-skip"],
+    ] as const) {
+      const response = await app.inject({
+        method: "POST",
+        url: `/v1/daily-plan/${event}`,
+        headers: { cookie, origin: "http://localhost", "idempotency-key": key },
+        payload: { date: "2026-08-25" },
+      });
+      expect(response.statusCode).toBe(event === "complete" ? 200 : 409);
+    }
+    const plan = await app.inject({
+      method: "GET",
+      url: "/v1/daily-plan?date=2026-08-25",
+      headers: { cookie },
+    });
+    expect(plan.json()).toMatchObject({ status: "completed" });
+  });
+
+  it("rejects reuse of an idempotency key for another operation or date", async () => {
+    const { app, cookie } = await setup();
+    await app.inject({
+      method: "PUT",
+      url: "/v1/me/profile",
+      headers: { cookie, origin: "http://localhost" },
+      payload: { ...onboarding, availabilityDays: [1, 2] },
+    });
+    for (const date of ["2026-08-24", "2026-08-25"]) {
+      await app.inject({
+        method: "POST",
+        url: "/v1/plans/generate",
+        headers: { cookie, origin: "http://localhost" },
+        payload: { date },
+      });
+    }
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/daily-plan/start",
+      headers: {
+        cookie,
+        origin: "http://localhost",
+        "idempotency-key": "one-bound-operation",
+      },
+      payload: { date: "2026-08-24" },
+    });
+    expect(first.statusCode).toBe(200);
+    for (const [event, date] of [
+      ["complete", "2026-08-24"],
+      ["start", "2026-08-25"],
+    ] as const) {
+      const conflict = await app.inject({
+        method: "POST",
+        url: `/v1/daily-plan/${event}`,
+        headers: {
+          cookie,
+          origin: "http://localhost",
+          "idempotency-key": "one-bound-operation",
+        },
+        payload: { date },
+      });
+      expect(conflict.statusCode).toBe(409);
+      expect(conflict.json()).toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+    }
+  });
+
+  it("maps invalid calendar dates to validation errors", async () => {
+    const { app, cookie } = await setup();
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/plans/generate",
+      headers: { cookie, origin: "http://localhost" },
+      payload: { date: "2026-02-31" },
+    });
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
   it("requires workout scopes for PAT access", async () => {

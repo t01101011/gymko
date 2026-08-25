@@ -33,8 +33,51 @@ describe("canonical OpenAPI export", () => {
     expect(document.paths).toHaveProperty("/v1/plans/generate");
     expect(document.paths).toHaveProperty("/v1/daily-plan");
     expect(document.paths).toHaveProperty("/v1/daily-plan/complete");
-    expect(JSON.stringify(document.paths["/v1/plans/generate"])).toContain(
-      "SAFETY_RED_FLAG",
+    const apiPaths = document.paths as Record<
+      string,
+      {
+        get: { parameters: unknown[] };
+        post: {
+          parameters: unknown[];
+          requestBody: unknown;
+          responses: Record<string, unknown>;
+        };
+      }
+    >;
+    const generate = apiPaths["/v1/plans/generate"];
+    const daily = apiPaths["/v1/daily-plan"];
+    expect(generate).toBeDefined();
+    expect(daily).toBeDefined();
+    if (!generate || !daily)
+      throw new Error("missing daily workout OpenAPI path");
+    expect(generate.post.requestBody).toBeDefined();
+    expect(generate.post.responses).toHaveProperty("201");
+    expect(generate.post.responses).toHaveProperty("200");
+    expect(generate.post.responses).toHaveProperty("422");
+    expect(JSON.stringify(generate)).toContain("SAFETY_RED_FLAG");
+    expect(daily.get.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "date", in: "query", required: true }),
+      ]),
     );
+    for (const event of ["start", "complete", "skip"]) {
+      const eventPath = apiPaths[`/v1/daily-plan/${event}`];
+      expect(eventPath).toBeDefined();
+      if (!eventPath) throw new Error(`missing ${event} OpenAPI path`);
+      const operation = eventPath.post;
+      expect(operation.parameters).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "idempotency-key",
+            in: "header",
+            required: true,
+          }),
+        ]),
+      );
+      expect(operation.requestBody).toBeDefined();
+      expect(operation.responses).toHaveProperty("200");
+      expect(operation.responses).toHaveProperty("409");
+      expect(operation.responses).toHaveProperty("422");
+    }
   });
 });

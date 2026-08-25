@@ -7,36 +7,42 @@ export const BODYWEIGHT_CATALOG = [
     name: "Sit to stand",
     equipment: [] as string[],
     movement: "squat",
+    positions: ["standing", "seated"],
   },
   {
     id: "bw_wall_push_up",
     name: "Wall push-up",
     equipment: [] as string[],
     movement: "push",
+    positions: ["standing"],
   },
   {
     id: "bw_glute_bridge",
     name: "Glute bridge",
     equipment: [] as string[],
     movement: "hinge",
+    positions: ["floor"],
   },
   {
     id: "bw_dead_bug",
     name: "Dead bug",
     equipment: [] as string[],
     movement: "core",
+    positions: ["floor"],
   },
   {
     id: "bw_march_in_place",
     name: "March in place",
     equipment: [] as string[],
     movement: "conditioning",
+    positions: ["standing"],
   },
 ] as const;
 
 export interface PlanningInput {
   experience: "beginner" | "intermediate" | "advanced";
   availabilityDays: number[];
+  targetDay: number;
   sessionDurationMinutes: number;
   limitations: string[];
   painAreas: string[];
@@ -97,15 +103,47 @@ export function generateBodyweightPlan(input: PlanningInput): PlanningDecision {
       ["no_weight_bearing"],
       "Use a clinician-approved non-weight-bearing plan instead.",
     );
+  if (!input.availabilityDays.includes(input.targetDay))
+    return veto(
+      "DAY_UNAVAILABLE",
+      ["target_day_not_available"],
+      "Choose a day included in the user's workout availability.",
+    );
+  const supportedLimitations = new Set(["cannot_kneel"]);
+  const unsupportedLimitations = input.limitations.filter(
+    (limitation) => !supportedLimitations.has(limitation),
+  );
+  if (unsupportedLimitations.length > 0)
+    return veto(
+      "UNSUPPORTED_CONSTRAINT",
+      unsupportedLimitations,
+      "Have the limitation reviewed before generating a workout.",
+    );
+  const supportedPreferences = new Set(["low_impact"]);
+  const unsupportedPreferences = input.preferences.filter(
+    (preference) => !supportedPreferences.has(preference),
+  );
+  if (unsupportedPreferences.length > 0)
+    return veto(
+      "UNSUPPORTED_PREFERENCE",
+      unsupportedPreferences,
+      "Choose a reviewed workout preference.",
+    );
   const sets = input.experience === "beginner" ? 2 : 3;
   const reps = input.experience === "advanced" ? 12 : 8;
   const exerciseCount = input.sessionDurationMinutes <= 15 ? 3 : 5;
+  const catalog = input.limitations.includes("cannot_kneel")
+    ? BODYWEIGHT_CATALOG.filter(
+        (exercise) =>
+          !exercise.positions.some((position) => position === "floor"),
+      )
+    : BODYWEIGHT_CATALOG;
   return {
     ok: true,
     engineVersion: PLANNING_ENGINE_VERSION,
     ruleVersion: PLANNING_RULE_VERSION,
     durationMinutes: input.sessionDurationMinutes,
-    exercises: BODYWEIGHT_CATALOG.slice(0, exerciseCount).map((exercise) => ({
+    exercises: catalog.slice(0, exerciseCount).map((exercise) => ({
       catalogId: exercise.id,
       sets,
       reps,

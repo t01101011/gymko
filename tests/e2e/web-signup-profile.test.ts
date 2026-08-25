@@ -136,7 +136,7 @@ describe("browser happy path", () => {
         goal: "general_fitness",
         consentVersion: "m0-v1",
         experience: "beginner",
-        availabilityDays: "1,3,5",
+        availabilityDays: "2,3,5",
         sessionDurationMinutes: "20",
         limitations: "",
         painAreas: "",

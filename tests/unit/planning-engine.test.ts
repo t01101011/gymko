@@ -8,6 +8,7 @@ import {
 const base = {
   experience: "beginner" as const,
   availabilityDays: [1, 3, 5],
+  targetDay: 1,
   sessionDurationMinutes: 20,
   limitations: [] as string[],
   painAreas: [] as string[],
@@ -59,6 +60,48 @@ describe("versioned bodyweight planning engine", () => {
 
     expect(decision).toMatchObject({ ok: false, code, reasons: [reason] });
     expect(decision).not.toHaveProperty("exercises");
+  });
+
+  it("vetoes a workout on a day outside the user's availability", () => {
+    expect(
+      generateBodyweightPlan({ ...base, availabilityDays: [1], targetDay: 2 }),
+    ).toMatchObject({
+      ok: false,
+      code: "DAY_UNAVAILABLE",
+      reasons: ["target_day_not_available"],
+    });
+  });
+
+  it("excludes floor and kneeling movements for cannot_kneel", () => {
+    const decision = generateBodyweightPlan({
+      ...base,
+      limitations: ["cannot_kneel"],
+    });
+
+    expect(decision).toMatchObject({ ok: true });
+    if (!decision.ok) throw new Error("expected a constrained plan");
+    expect(decision.exercises.map(({ catalogId }) => catalogId)).toEqual([
+      "bw_sit_to_stand",
+      "bw_wall_push_up",
+      "bw_march_in_place",
+    ]);
+  });
+
+  it("vetoes limitations and preferences the reviewed rules do not understand", () => {
+    expect(
+      generateBodyweightPlan({ ...base, limitations: ["recent_surgery"] }),
+    ).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_CONSTRAINT",
+      reasons: ["recent_surgery"],
+    });
+    expect(
+      generateBodyweightPlan({ ...base, preferences: ["inverted_only"] }),
+    ).toMatchObject({
+      ok: false,
+      code: "UNSUPPORTED_PREFERENCE",
+      reasons: ["inverted_only"],
+    });
   });
 
   it.each([

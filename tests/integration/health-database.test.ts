@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../apps/server/src/app.js";
 import { openDatabase } from "../../apps/server/src/database.js";
@@ -40,5 +43,30 @@ describe("walking skeleton", () => {
         )
         .get(),
     ).toEqual({ count: 1 });
+    expect(
+      database
+        .prepare(
+          "select version, length(checksum) as checksumLength from schema_migrations order by version",
+        )
+        .all(),
+    ).toEqual([
+      { version: 1, checksumLength: 64 },
+      { version: 2, checksumLength: 64 },
+    ]);
+  });
+
+  it("refuses to open a database whose migration ledger was tampered with", () => {
+    const directory = mkdtempSync(join(tmpdir(), "gymko-migration-"));
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const filename = join(directory, "gymko.db");
+    const database = openDatabase(filename);
+    cleanups.push(() => database.close());
+    database
+      .prepare(
+        "update schema_migrations set checksum='tampered' where version=2",
+      )
+      .run();
+    database.close();
+    expect(() => openDatabase(filename)).toThrow(/checksum/i);
   });
 });

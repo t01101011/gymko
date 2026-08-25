@@ -34,6 +34,7 @@ export function generateDailyPlan(
   database: GymkoDatabase,
   userId: string,
   date: string,
+  correlationId: string,
 ) {
   const existing = getDailyPlan(database, userId, date);
   if (existing) return { created: false, value: existing };
@@ -42,6 +43,7 @@ export function generateDailyPlan(
   const input = {
     experience: profile.experience,
     availabilityDays: profile.availabilityDays,
+    targetDay: new Date(`${date}T00:00:00Z`).getUTCDay(),
     sessionDurationMinutes: profile.sessionDurationMinutes,
     limitations: profile.limitations,
     painAreas: profile.painAreas,
@@ -72,6 +74,11 @@ export function generateDailyPlan(
         "INSERT INTO daily_sessions(id,user_id,program_version_id,plan_date,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
       )
       .run(id("day"), userId, programId, date, "planned", now, now);
+    database
+      .prepare(
+        "INSERT INTO audit_events(id,actor_user_id,action,subject_type,subject_id,correlation_id,created_at) VALUES(?,?,'workout.plan.generated','program_version',?,?,?)",
+      )
+      .run(id("aud"), userId, programId, correlationId, now);
   })();
   return { created: true, value: getDailyPlan(database, userId, date)! };
 }
@@ -82,10 +89,14 @@ export function logWorkoutEvent(
   date: string,
   event: "start" | "complete" | "skip",
   key: string,
+  correlationId: string,
 ) {
   const session = database
-    .prepare("SELECT id FROM daily_sessions WHERE user_id=? AND plan_date=?")
-    .get(userId, date) as { id: string } | undefined;
+    .prepare(
+      "SELECT id,status FROM daily_sessions WHERE user_id=? AND plan_date=?",
+    )
+    .get(userId, date) as
+    { id: string; status: StoredPlan["status"] } | undefined;
   if (!session) throw new Error("DAILY_PLAN_NOT_FOUND");
   const status =
     event === "start"
@@ -95,15 +106,40 @@ export function logWorkoutEvent(
         : "skipped";
   const now = new Date().toISOString();
   database.transaction(() => {
-    const inserted = database
+    const prior = database
       .prepare(
-        "INSERT OR IGNORE INTO workout_events(id,user_id,daily_session_id,event_type,idempotency_key,created_at) VALUES(?,?,?,?,?,?)",
+        "SELECT daily_session_id,event_type FROM workout_events WHERE user_id=? AND idempotency_key=?",
+      )
+      .get(userId, key) as
+      { daily_session_id: string; event_type: string } | undefined;
+    if (prior) {
+      if (prior.daily_session_id !== session.id || prior.event_type !== event)
+        throw new Error("IDEMPOTENCY_CONFLICT");
+      return;
+    }
+    if (session.status === "completed" || session.status === "skipped")
+      throw new Error("WORKOUT_TERMINAL");
+    database
+      .prepare(
+        "INSERT INTO workout_events(id,user_id,daily_session_id,event_type,idempotency_key,created_at) VALUES(?,?,?,?,?,?)",
       )
       .run(id("evt"), userId, session.id, event, key, now);
-    if (inserted.changes)
-      database
-        .prepare("UPDATE daily_sessions SET status=?,updated_at=? WHERE id=?")
-        .run(status, now, session.id);
+    database
+      .prepare("UPDATE daily_sessions SET status=?,updated_at=? WHERE id=?")
+      .run(status, now, session.id);
+    database
+      .prepare(
+        "INSERT INTO audit_events(id,actor_user_id,action,subject_type,subject_id,correlation_id,created_at) VALUES(?,?,?,?,?,?,?)",
+      )
+      .run(
+        id("aud"),
+        userId,
+        `workout.${status}`,
+        "daily_session",
+        session.id,
+        correlationId,
+        now,
+      );
   })();
   return getDailyPlan(database, userId, date)!;
 }
