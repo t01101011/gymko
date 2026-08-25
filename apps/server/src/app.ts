@@ -20,6 +20,11 @@ import { credentialsSchema, isAdult, registerSchema } from "./contracts.js";
 import { createGymkoMcpServer } from "./mcp-server.js";
 import { getProfile, updateProfile } from "./profile-service.js";
 import { id, randomOpaque, sha256 } from "./security.js";
+import {
+  generateDailyPlan,
+  getDailyPlan,
+  logWorkoutEvent,
+} from "./workout-service.js";
 
 export interface AppOptions {
   database: GymkoDatabase;
@@ -287,6 +292,75 @@ export async function createApp(options: AppOptions) {
     );
   });
 
+  app.post(
+    "/v1/plans/generate",
+    {
+      schema: {
+        description:
+          "Generate a deterministic workout or return a safety veto such as SAFETY_RED_FLAG.",
+        body: {
+          type: "object",
+          required: ["date"],
+          additionalProperties: false,
+          properties: { date: { type: "string", format: "date" } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const actor = authenticate(options.database, request);
+      if (!actor || !actor.scopes.has("workout:write"))
+        return reply.code(actor ? 403 : 401).send({
+          code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+          correlationId: request.id,
+        });
+      const date = ((request.body ?? {}) as { date?: unknown }).date;
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))
+        return reply
+          .code(422)
+          .send({ code: "VALIDATION_FAILED", correlationId: request.id });
+      const result = generateDailyPlan(options.database, actor.userId, date);
+      if ("veto" in result) return reply.code(422).send(result.veto);
+      return reply.code(result.created ? 201 : 200).send(result.value);
+    },
+  );
+
+  app.get("/v1/daily-plan", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor || !actor.scopes.has("workout:read"))
+      return reply.code(actor ? 403 : 401).send({
+        code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+        correlationId: request.id,
+      });
+    const date = (request.query as { date?: string }).date;
+    const plan = date
+      ? getDailyPlan(options.database, actor.userId, date)
+      : null;
+    return (
+      plan ??
+      reply
+        .code(404)
+        .send({ code: "DAILY_PLAN_NOT_FOUND", correlationId: request.id })
+    );
+  });
+
+  for (const event of ["start", "complete", "skip"] as const) {
+    app.post(`/v1/daily-plan/${event}`, async (request, reply) => {
+      const actor = authenticate(options.database, request);
+      if (!actor || !actor.scopes.has("workout:write"))
+        return reply.code(actor ? 403 : 401).send({
+          code: actor ? "SCOPE_REQUIRED" : "UNAUTHENTICATED",
+          correlationId: request.id,
+        });
+      const key = request.headers["idempotency-key"];
+      const date = ((request.body ?? {}) as { date?: unknown }).date;
+      if (typeof key !== "string" || typeof date !== "string")
+        return reply
+          .code(422)
+          .send({ code: "VALIDATION_FAILED", correlationId: request.id });
+      return logWorkoutEvent(options.database, actor.userId, date, event, key);
+    });
+  }
+
   app.post("/mcp", async (request, reply) => {
     const actor = authenticate(options.database, request);
     if (!actor)
@@ -326,7 +400,10 @@ export async function createApp(options: AppOptions) {
     const scopes = Array.isArray(body.scopes)
       ? body.scopes.filter(
           (scope): scope is string =>
-            scope === "profile:read" || scope === "profile:write",
+            scope === "profile:read" ||
+            scope === "profile:write" ||
+            scope === "workout:read" ||
+            scope === "workout:write",
         )
       : ["profile:read"];
     if (scopes.length === 0)
@@ -449,14 +526,21 @@ export async function createApp(options: AppOptions) {
       .type("text/html")
       .send(
         html(
-          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile and create agent token</button></form>`,
+          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><label>Experience<select name="experience"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label><label>Available weekdays (0–6, comma-separated)<input name="availabilityDays" value="${profile?.availabilityDays.join(",") ?? "1,3,5"}" required></label><label>Session minutes<input name="sessionDurationMinutes" type="number" min="10" max="60" value="${profile?.sessionDurationMinutes ?? 20}" required></label><label>Limitations<input name="limitations" value="${escapeHtml(profile?.limitations.join(",") ?? "")}"></label><label>Pain areas<input name="painAreas" value="${escapeHtml(profile?.painAreas.join(",") ?? "")}"></label><label>Red flags<input name="redFlags" value="${escapeHtml(profile?.redFlags.join(",") ?? "")}"></label><label>Preferences<input name="preferences" value="${escapeHtml(profile?.preferences.join(",") ?? "low_impact")}"></label><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile and create agent token</button></form>`,
         ),
       );
   });
   app.post("/profile", async (request, reply) => {
     const actor = authenticate(options.database, request);
     if (!actor) return reply.code(401).send("Unauthorized");
-    const body = request.body as Record<string, string>;
+    const body = request.body as Record<
+      string,
+      string | string[] | number | number[]
+    >;
+    const list = (value: string | string[] | number | number[] | undefined) =>
+      (Array.isArray(value) ? value : String(value ?? "").split(","))
+        .map((item) => String(item).trim())
+        .filter(Boolean);
     updateProfile(
       options.database,
       actor.userId,
@@ -464,6 +548,12 @@ export async function createApp(options: AppOptions) {
         ...body,
         heightCm: Number(body.heightCm),
         weightKg: Number(body.weightKg),
+        availabilityDays: list(body.availabilityDays).map(Number),
+        sessionDurationMinutes: Number(body.sessionDurationMinutes),
+        limitations: list(body.limitations),
+        painAreas: list(body.painAreas),
+        redFlags: list(body.redFlags),
+        preferences: list(body.preferences),
       },
       request.id,
     );
@@ -478,7 +568,7 @@ export async function createApp(options: AppOptions) {
       .type("text/html")
       .send(
         html(
-          `<h1>Profile saved</h1><p>Your read-only agent token was created automatically. Copy it now; it will not be shown again.</p><code>${created.token}</code><p><a href="/profile">Back to profile</a></p>`,
+          `<h1>Profile saved</h1><p>Your read-only agent token was created automatically. Copy it now; it will not be shown again.</p><code>${created.token}</code><p><a href="/daily-workout">Open today's workout</a></p><p><a href="/profile">Back to profile</a></p>`,
         ),
       );
   });
@@ -499,6 +589,61 @@ export async function createApp(options: AppOptions) {
           `<h1>Copy this token now</h1><p>It will not be shown again.</p><code>${created.token}</code>`,
         ),
       );
+  });
+  app.get("/daily-workout", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.redirect("/");
+    const requestedDate = (request.query as { date?: string }).date;
+    const date = requestedDate ?? new Date().toISOString().slice(0, 10);
+    let plan = getDailyPlan(options.database, actor.userId, date);
+    if (!plan) {
+      const generated = generateDailyPlan(options.database, actor.userId, date);
+      if (generated.veto)
+        return reply
+          .code(422)
+          .type("text/html")
+          .send(
+            html(
+              `<h1>Workout unavailable</h1><p>${escapeHtml(generated.veto.code)}</p><p>${escapeHtml(generated.veto.nextAction)}</p>`,
+            ),
+          );
+      plan = generated.value;
+    }
+    const exercises = plan.exercises
+      .map(
+        (exercise: {
+          catalogId: string;
+          sets: number;
+          reps: number;
+          restSeconds: number;
+        }) =>
+          `<li><code>${escapeHtml(exercise.catalogId)}</code>: ${exercise.sets} × ${exercise.reps}, rest ${exercise.restSeconds}s</li>`,
+      )
+      .join("");
+    return reply
+      .type("text/html")
+      .send(
+        html(
+          `<h1>Today's workout</h1><p>${plan.durationMinutes} minutes · <strong>${plan.status}</strong></p><ol>${exercises}</ol><form method="post" action="/daily-workout/complete"><input type="hidden" name="date" value="${date}"><input type="hidden" name="idempotencyKey" value="web-complete-${date}"><button>Mark complete</button></form>`,
+        ),
+      );
+  });
+  app.post("/daily-workout/complete", async (request, reply) => {
+    const actor = authenticate(options.database, request);
+    if (!actor) return reply.code(401).send("Unauthorized");
+    const body = request.body as { date?: string; idempotencyKey?: string };
+    if (!body.date || !body.idempotencyKey)
+      return reply.code(422).send("Invalid");
+    logWorkoutEvent(
+      options.database,
+      actor.userId,
+      body.date,
+      "complete",
+      body.idempotencyKey,
+    );
+    return reply.redirect(
+      `/daily-workout?date=${encodeURIComponent(body.date)}`,
+    );
   });
   return app;
 }

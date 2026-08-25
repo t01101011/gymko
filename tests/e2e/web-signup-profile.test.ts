@@ -81,8 +81,94 @@ describe("browser happy path", () => {
         timezone: "UTC",
         goal: "general_fitness",
         consentVersion: "m0-v1",
+        experience: "beginner",
+        availabilityDays: "1,3,5",
+        sessionDurationMinutes: "20",
+        limitations: "",
+        painAreas: "",
+        redFlags: "",
+        preferences: "low_impact",
       },
     });
     expect(response.statusCode).toBe(403);
+  });
+
+  it("completes onboarding and today's workout through the browser", async () => {
+    const database = openDatabase(":memory:");
+    cleanups.push(() => database.close());
+    const app = await createApp({
+      database,
+      sessionSecret: "test-secret-that-is-long-enough",
+    });
+    cleanups.push(() => void app.close());
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const signup = await app.inject({
+      method: "POST",
+      url: "/web/signup",
+      payload: {
+        inviteCode: invite,
+        email: "workout-web@example.com",
+        password: "correct horse battery staple",
+        birthDate: "1990-04-12",
+      },
+    });
+    const header = signup.headers["set-cookie"];
+    const cookie = (Array.isArray(header) ? header[0] : header)?.split(";")[0];
+    const profilePage = await app.inject({
+      method: "GET",
+      url: "/profile",
+      headers: { cookie: cookie! },
+    });
+    expect(profilePage.body).toContain('name="experience"');
+    expect(profilePage.body).toContain('name="sessionDurationMinutes"');
+    expect(profilePage.body).toContain('name="redFlags"');
+
+    const saved = await app.inject({
+      method: "POST",
+      url: "/profile",
+      headers: { cookie: cookie!, origin: "http://localhost" },
+      payload: {
+        displayName: "Workout Web",
+        birthDate: "1990-04-12",
+        heightCm: "175",
+        weightKg: "72",
+        timezone: "UTC",
+        goal: "general_fitness",
+        consentVersion: "m0-v1",
+        experience: "beginner",
+        availabilityDays: "1,3,5",
+        sessionDurationMinutes: "20",
+        limitations: "",
+        painAreas: "",
+        redFlags: "",
+        preferences: "low_impact",
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.body).toContain('href="/daily-workout"');
+
+    const workout = await app.inject({
+      method: "GET",
+      url: "/daily-workout?date=2026-08-25",
+      headers: { cookie: cookie! },
+    });
+    expect(workout.statusCode).toBe(200);
+    expect(workout.body).toContain("Today's workout");
+    expect(workout.body).toContain("bw_sit_to_stand");
+    expect(workout.body).toContain('action="/daily-workout/complete"');
+
+    const completed = await app.inject({
+      method: "POST",
+      url: "/daily-workout/complete",
+      headers: { cookie: cookie!, origin: "http://localhost" },
+      payload: { date: "2026-08-25", idempotencyKey: "web-complete-1" },
+    });
+    expect(completed.statusCode).toBe(302);
+    const done = await app.inject({
+      method: "GET",
+      url: completed.headers.location!,
+      headers: { cookie: cookie! },
+    });
+    expect(done.body).toContain("completed");
   });
 });

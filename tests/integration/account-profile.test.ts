@@ -35,6 +35,16 @@ async function register(
   });
 }
 
+const m1Profile = {
+  experience: "beginner" as const,
+  availabilityDays: [1, 3, 5],
+  sessionDurationMinutes: 20,
+  limitations: [] as string[],
+  painAreas: [] as string[],
+  redFlags: [] as string[],
+  preferences: ["low_impact"] as string[],
+};
+
 describe("invited account and canonical profile", () => {
   it("renders labeled date fields with an explicit iOS-readable color", async () => {
     const { app } = await setup();
@@ -122,6 +132,7 @@ describe("invited account and canonical profile", () => {
       timezone: "Asia/Ho_Chi_Minh",
       goal: "general_fitness",
       consentVersion: "m0-v1",
+      ...m1Profile,
     };
     const updated = await app.inject({
       method: "PUT",
@@ -189,6 +200,7 @@ describe("invited account and canonical profile", () => {
           timezone: "UTC",
           goal: "general_fitness",
           consentVersion: "m0-v1",
+          ...m1Profile,
         },
       });
       expect(response.statusCode).toBe(200);
@@ -214,6 +226,7 @@ describe("invited account and canonical profile", () => {
       timezone: "UTC",
       goal: "general_fitness",
       consentVersion: "m0-v1",
+      ...m1Profile,
     };
 
     for (const origin of [undefined, "https://attacker.example"]) {

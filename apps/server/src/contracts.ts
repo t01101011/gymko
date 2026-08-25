@@ -38,6 +38,13 @@ export const profileSchema = z.object({
   }, "Invalid IANA timezone"),
   goal: z.enum(goals),
   consentVersion: z.literal("m0-v1"),
+  experience: z.enum(["beginner", "intermediate", "advanced"]),
+  availabilityDays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  sessionDurationMinutes: z.number().int().min(10).max(60),
+  limitations: z.array(z.string().trim().min(1).max(80)).max(20),
+  painAreas: z.array(z.string().trim().min(1).max(80)).max(20),
+  redFlags: z.array(z.string().trim().min(1).max(80)).max(20),
+  preferences: z.array(z.string().trim().min(1).max(80)).max(20),
 });
 
 export type ProfileInput = z.infer<typeof profileSchema>;

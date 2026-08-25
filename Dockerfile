@@ -20,4 +20,4 @@ RUN pnpm install --prod --frozen-lockfile --filter @gymko/server
 USER gymko
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s CMD node -e "fetch('http://127.0.0.1:3000/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
-CMD ["node","apps/server/dist/main.js"]
+CMD ["node","apps/server/dist/apps/server/src/main.js"]

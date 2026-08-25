@@ -86,7 +86,13 @@ export function authenticate(
     if (row)
       return {
         userId: row.userId,
-        scopes: new Set(["profile:read", "profile:write", "pat:create"]),
+        scopes: new Set([
+          "profile:read",
+          "profile:write",
+          "pat:create",
+          "workout:read",
+          "workout:write",
+        ]),
         kind: "session",
       };
   }

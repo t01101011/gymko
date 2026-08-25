@@ -107,6 +107,50 @@ CREATE TABLE IF NOT EXISTS audit_events (
   correlation_id TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS m1_profiles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  experience TEXT NOT NULL,
+  availability_days TEXT NOT NULL,
+  session_duration_minutes INTEGER NOT NULL,
+  limitations TEXT NOT NULL,
+  pain_areas TEXT NOT NULL,
+  red_flags TEXT NOT NULL,
+  preferences TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS program_versions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_date TEXT NOT NULL,
+  engine_version TEXT NOT NULL,
+  rule_version TEXT NOT NULL,
+  input_json TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, plan_date)
+);
+
+CREATE TABLE IF NOT EXISTS daily_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  program_version_id TEXT NOT NULL REFERENCES program_versions(id),
+  plan_date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('planned','started','completed','skipped')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(user_id, plan_date)
+);
+
+CREATE TABLE IF NOT EXISTS workout_events (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  daily_session_id TEXT NOT NULL REFERENCES daily_sessions(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL CHECK(event_type IN ('start','complete','skip')),
+  idempotency_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(user_id, idempotency_key)
+);
 `;
 
 export type GymkoDatabase = Database.Database;
@@ -120,6 +164,11 @@ export function openDatabase(filename: string): GymkoDatabase {
   database
     .prepare(
       "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+    )
+    .run(new Date().toISOString());
+  database
+    .prepare(
+      "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)",
     )
     .run(new Date().toISOString());
   return database;

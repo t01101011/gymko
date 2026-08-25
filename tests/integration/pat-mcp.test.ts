@@ -9,6 +9,16 @@ import { callGymkoTool } from "../../packages/mcp/src/tools.js";
 const cleanup: Array<() => void> = [];
 afterEach(() => cleanup.splice(0).forEach((fn) => fn()));
 
+const m1Profile = {
+  experience: "beginner" as const,
+  availabilityDays: [1, 3, 5],
+  sessionDurationMinutes: 20,
+  limitations: [] as string[],
+  painAreas: [] as string[],
+  redFlags: [] as string[],
+  preferences: ["low_impact"] as string[],
+};
+
 describe("scoped PAT and MCP adapter", () => {
   it("shows the raw PAT once, stores only its hash, and enforces scopes", async () => {
     const database = openDatabase(":memory:");
@@ -111,6 +121,7 @@ describe("scoped PAT and MCP adapter", () => {
         timezone: "Asia/Ho_Chi_Minh",
         goal: "general_fitness",
         consentVersion: "m0-v1",
+        ...m1Profile,
       },
     });
 
@@ -193,6 +204,7 @@ describe("scoped PAT and MCP adapter", () => {
       timezone: "Asia/Ho_Chi_Minh",
       goal: "strength",
       consentVersion: "m0-v1",
+      ...m1Profile,
     };
     const updated = await callGymkoTool(
       database,
@@ -239,7 +251,12 @@ describe("scoped PAT and MCP adapter", () => {
       url: "/v1/me/tokens",
       headers: { cookie: cookie!, origin: "http://localhost" },
       payload: {
-        scopes: ["profile:read", "profile:write"],
+        scopes: [
+          "profile:read",
+          "profile:write",
+          "workout:read",
+          "workout:write",
+        ],
       },
     });
     const token = created.json<{ token: string }>().token;
@@ -261,7 +278,10 @@ describe("scoped PAT and MCP adapter", () => {
     cleanup.push(() => void client.close());
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name)).toEqual([
+      "gymko.complete_daily_plan",
+      "gymko.generate_daily_plan",
       "gymko.get_profile",
+      "gymko.get_daily_plan",
       "gymko.update_profile",
     ]);
     const result = await client.callTool({
@@ -274,6 +294,7 @@ describe("scoped PAT and MCP adapter", () => {
         timezone: "UTC",
         goal: "strength",
         consentVersion: "m0-v1",
+        ...m1Profile,
       },
     });
     expect(result.isError).not.toBe(true);
@@ -282,5 +303,19 @@ describe("scoped PAT and MCP adapter", () => {
       arguments: {},
     });
     expect(JSON.stringify(read.structuredContent)).toContain("Remote MCP");
+    const generated = await client.callTool({
+      name: "gymko.generate_daily_plan",
+      arguments: { date: "2026-08-25" },
+    });
+    expect(generated.isError).not.toBe(true);
+    expect(generated.structuredContent).toMatchObject({
+      date: "2026-08-25",
+      status: "planned",
+    });
+    const completed = await client.callTool({
+      name: "gymko.complete_daily_plan",
+      arguments: { date: "2026-08-25", idempotencyKey: "mcp-complete-1" },
+    });
+    expect(completed.structuredContent).toMatchObject({ status: "completed" });
   });
 });

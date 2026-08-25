@@ -12,7 +12,7 @@ afterEach(() =>
 );
 
 describe("canonical OpenAPI export", () => {
-  it("exports the profile and PAT contracts to the requested path", () => {
+  it("exports the profile, PAT, and daily workout contracts to the requested path", () => {
     const directory = mkdtempSync(join(tmpdir(), "gymko-openapi-"));
     paths.push(directory);
     const destination = join(directory, "openapi.json");
@@ -30,5 +30,11 @@ describe("canonical OpenAPI export", () => {
     expect(document.openapi).toBe("3.1.0");
     expect(document.paths).toHaveProperty("/v1/me/profile");
     expect(document.paths).toHaveProperty("/v1/me/tokens");
+    expect(document.paths).toHaveProperty("/v1/plans/generate");
+    expect(document.paths).toHaveProperty("/v1/daily-plan");
+    expect(document.paths).toHaveProperty("/v1/daily-plan/complete");
+    expect(JSON.stringify(document.paths["/v1/plans/generate"])).toContain(
+      "SAFETY_RED_FLAG",
+    );
   });
 });
