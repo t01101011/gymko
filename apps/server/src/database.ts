@@ -142,6 +142,10 @@ CREATE TABLE IF NOT EXISTS workout_events (
   UNIQUE(user_id, idempotency_key)
 );`,
   },
+  {
+    version: 3,
+    sql: `ALTER TABLE users ADD COLUMN birth_date TEXT;`,
+  },
 ] as const;
 
 const checksum = (sql: string) =>

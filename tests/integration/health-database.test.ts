@@ -52,6 +52,7 @@ describe("walking skeleton", () => {
     ).toEqual([
       { version: 1, checksumLength: 64 },
       { version: 2, checksumLength: 64 },
+      { version: 3, checksumLength: 64 },
     ]);
   });
 

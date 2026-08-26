@@ -44,6 +44,58 @@ describe("browser happy path", () => {
     });
     expect(profile.statusCode).toBe(200);
     expect(profile.body).toContain("Your profile");
+    expect(profile.body).toContain(
+      'name="birthDate" type="date" value="1990-04-12"',
+    );
+  });
+
+  it("accepts profile submission from the exact private staging HTTPS origin", async () => {
+    const database = openDatabase(":memory:");
+    cleanups.push(() => database.close());
+    const stagingOrigin = "https://hermes-vps.tail169acc.ts.net";
+    const app = await createApp({
+      database,
+      sessionSecret: "test-secret-that-is-long-enough",
+      trustedOrigins: [stagingOrigin],
+    });
+    cleanups.push(() => void app.close());
+    const invite = await createInvite(database, new Date(Date.now() + 60_000));
+    const signup = await app.inject({
+      method: "POST",
+      url: "/web/signup",
+      payload: {
+        inviteCode: invite,
+        email: "staging-origin@example.com",
+        password: "correct horse battery staple",
+        birthDate: "1990-04-12",
+      },
+    });
+    const setCookie = signup.headers["set-cookie"];
+    const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(
+      ";",
+    )[0];
+    const response = await app.inject({
+      method: "POST",
+      url: "/profile",
+      headers: { cookie: cookie!, origin: stagingOrigin },
+      payload: {
+        displayName: "Staging User",
+        birthDate: "1990-04-12",
+        heightCm: "170",
+        weightKg: "70",
+        timezone: "Asia/Ho_Chi_Minh",
+        goal: "general_fitness",
+        consentVersion: "m0-v1",
+        experience: "beginner",
+        availabilityDays: "1,3,5",
+        sessionDurationMinutes: "20",
+        limitations: "",
+        painAreas: "",
+        redFlags: "",
+        preferences: "low_impact",
+      },
+    });
+    expect(response.statusCode).toBe(200);
   });
 
   it("rejects a hostile-origin browser profile submission", async () => {

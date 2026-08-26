@@ -253,9 +253,15 @@ export async function createApp(options: AppOptions) {
       options.database.transaction(() => {
         options.database
           .prepare(
-            "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
+            "INSERT INTO users(id,email,password_hash,created_at,birth_date) VALUES(?,?,?,?,?)",
           )
-          .run(userId, input.email, passwordHash, new Date().toISOString());
+          .run(
+            userId,
+            input.email,
+            passwordHash,
+            new Date().toISOString(),
+            input.birthDate,
+          );
         options.database
           .prepare(
             "INSERT INTO auth_accounts(id,issuer,accountId,providerId,userId,password,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?)",
@@ -619,9 +625,15 @@ export async function createApp(options: AppOptions) {
       options.database.transaction(() => {
         options.database
           .prepare(
-            "INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)",
+            "INSERT INTO users(id,email,password_hash,created_at,birth_date) VALUES(?,?,?,?,?)",
           )
-          .run(userId, input.email, passwordHash, new Date().toISOString());
+          .run(
+            userId,
+            input.email,
+            passwordHash,
+            new Date().toISOString(),
+            input.birthDate,
+          );
         options.database
           .prepare(
             "INSERT INTO auth_accounts(id,issuer,accountId,providerId,userId,password,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?)",
@@ -686,11 +698,14 @@ export async function createApp(options: AppOptions) {
     const actor = authenticate(options.database, request);
     if (!actor) return reply.redirect("/");
     const profile = getProfile(options.database, actor.userId);
+    const registration = options.database
+      .prepare("SELECT birth_date as birthDate FROM users WHERE id=?")
+      .get(actor.userId) as { birthDate: string | null } | undefined;
     return reply
       .type("text/html")
       .send(
         html(
-          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><label>Experience<select name="experience"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label><label>Available weekdays (0–6, comma-separated)<input name="availabilityDays" value="${profile?.availabilityDays.join(",") ?? "1,3,5"}" required></label><label>Session minutes<input name="sessionDurationMinutes" type="number" min="10" max="60" value="${profile?.sessionDurationMinutes ?? 20}" required></label><label>Limitations<input name="limitations" value="${escapeHtml(profile?.limitations.join(",") ?? "")}"></label><label>Pain areas<input name="painAreas" value="${escapeHtml(profile?.painAreas.join(",") ?? "")}"></label><label>Red flags<input name="redFlags" value="${escapeHtml(profile?.redFlags.join(",") ?? "")}"></label><label>Preferences<input name="preferences" value="${escapeHtml(profile?.preferences.join(",") ?? "low_impact")}"></label><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile and create agent token</button></form>`,
+          `<h1>Your profile</h1><form method="post" action="/profile"><input name="displayName" value="${escapeHtml(profile?.displayName ?? "")}" placeholder="Display name" required><input name="birthDate" type="date" value="${profile?.birthDate ?? registration?.birthDate ?? ""}" required><input name="heightCm" type="number" value="${profile?.heightCm ?? 170}" required><input name="weightKg" type="number" value="${profile?.weightKg ?? 70}" required><input name="timezone" value="${profile?.timezone ?? "Asia/Ho_Chi_Minh"}" required><select name="goal"><option value="general_fitness">General fitness</option><option value="strength">Strength</option></select><label>Experience<select name="experience"><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></label><label>Available weekdays (0–6, comma-separated)<input name="availabilityDays" value="${profile?.availabilityDays.join(",") ?? "1,3,5"}" required></label><label>Session minutes<input name="sessionDurationMinutes" type="number" min="10" max="60" value="${profile?.sessionDurationMinutes ?? 20}" required></label><label>Limitations<input name="limitations" value="${escapeHtml(profile?.limitations.join(",") ?? "")}"></label><label>Pain areas<input name="painAreas" value="${escapeHtml(profile?.painAreas.join(",") ?? "")}"></label><label>Red flags<input name="redFlags" value="${escapeHtml(profile?.redFlags.join(",") ?? "")}"></label><label>Preferences<input name="preferences" value="${escapeHtml(profile?.preferences.join(",") ?? "low_impact")}"></label><input type="hidden" name="consentVersion" value="m0-v1"><button>Save profile and create agent token</button></form>`,
         ),
       );
   });
